@@ -742,6 +742,7 @@
   drop.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) uploadVideo(e.dataTransfer.files[0]); });
   fileIn.addEventListener("change", () => { if (fileIn.files[0]) uploadVideo(fileIn.files[0]); fileIn.value = ""; });
 
+  const transfers = new Set();
   function uploadVideo(file) {
     const err = $("#videoError");
     err.hidden = true;
@@ -752,11 +753,20 @@
     const row = el("li", { class: "row-item video-row" },
       el("div", { class: "row-main" }, el("span", { class: "row-title", text: file.name }), sub, el("div", { class: "progress" }, bar)));
     list.prepend(row);
-    const fd = new FormData();
-    fd.append("file", file);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/videos");
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) { bar.style.width = `${(e.loaded / e.total) * 40}%`; sub.textContent = t("Sending {pct}%", { pct: Math.round((e.loaded / e.total) * 100) }); } };
+    xhr.open("POST", "/api/videos/raw");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Video-Name", encodeURIComponent(file.name));
+    transfers.add(row);
+    const started = performance.now();
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable || !e.total) return;
+      const pct = Math.round(100 * e.loaded / e.total);
+      const speed = e.loaded / 1e6 / Math.max(0.001, (performance.now() - started) / 1000);
+      bar.style.width = `${pct * 0.4}%`;
+      sub.textContent = t("Sending {pct}%", { pct }) + ` · ${speed.toFixed(1)} MB/s`;
+    };
+    xhr.onloadend = () => { transfers.delete(row); row.remove(); };
     xhr.onload = () => {
       let data = null; try { data = JSON.parse(xhr.responseText); } catch (e) { /* not json */ }
       if (xhr.status >= 400) {
@@ -769,7 +779,7 @@
       loadVideos();
     };
     xhr.onerror = () => { row.remove(); err.textContent = "WiseWatch is not answering. Is the start window still open?"; err.hidden = false; };
-    xhr.send(fd);
+    xhr.send(file);
   }
   let videoTimer = null;
   async function loadVideos() {
@@ -778,8 +788,8 @@
     try {
       const vids = await api("/api/videos");
       $("#videoCount").textContent = vids.length ? t("{n} added", { n: fmtNum(vids.length) }) : "";
-      list.replaceChildren(...vids.slice().reverse().map(videoRow));
-      if (!vids.length) list.append(el("li", { class: "empty", text: "No videos added yet." }));
+      list.replaceChildren(...transfers, ...vids.slice().reverse().map(videoRow));
+      if (!vids.length && !transfers.size) list.append(el("li", { class: "empty", text: "No videos added yet." }));
       if (vids.some((v) => v.state === "reading") && state.tab === "videos") videoTimer = setTimeout(loadVideos, 1500);
     } catch (e) {
       list.replaceChildren(el("li", { class: "empty", text: e.message }));

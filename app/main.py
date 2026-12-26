@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import demo
+from . import demo, video_transfer
 from .auth import Auth, LoginGate
 from .actions import LABELS as ACTION_LABELS
 from .config import ROOT, Camera, load_settings
@@ -842,39 +842,49 @@ def _upload_info(cam_id: str) -> dict:
             "progress": 1.0 if state == "done" else (w.progress or 0.0), "error": w.error if w else None}
 
 
+@app.post("/api/videos/raw")
+async def upload_raw(request: Request):
+    """Dashboard uploads send the original file as the request body."""
+    from urllib.parse import unquote
+    if request.headers.get("content-type", "").lower() != "application/octet-stream":
+        raise HTTPException(415, "Expected a video file.")
+    name = unquote(request.headers.get("x-video-name", ""))
+    length = request.headers.get("content-length")
+    if length is not None and not re.fullmatch(r"[0-9]{1,20}", length):
+        raise HTTPException(400, "Invalid upload length.")
+    return await _add_video(name, request.stream(), int(length) if length else None)
+
+
 @app.post("/api/videos")
 async def upload_video(file: UploadFile = File(...)):
-    """Add your own recording. WiseWatch reads it once, as fast as it can, and makes it searchable."""
+    """Keep multipart support for older dashboards and API clients."""
+    async def chunks():
+        while chunk := await file.read(1024 * 1024):
+            yield chunk
+
+    return await _add_video(file.filename or "video.mp4", chunks(), getattr(file, "size", None))
+
+
+async def _add_video(filename, chunks, expected):
+    from anyio import to_thread
     if not S.detector:
         raise HTTPException(400, "The model is not loaded, so videos cannot be read.")
-    name = Path(file.filename or "video.mp4").name
+    name = Path(filename).name
     ext = Path(name).suffix.lower()
     if ext not in VIDEO_TYPES:
         raise HTTPException(400, "Please choose a video file (mp4, avi, mov, mkv or webm).")
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    n = 1 + max([int(m.group(1)) for c in S.uploads if (m := re.fullmatch(r"up(\d+)", c))] + [0])
-    cam_id = f"up{n}"
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem)[:40] or "video"
-    dest = UPLOAD_DIR / f"{cam_id}_{safe}{ext}"
-    size, limit = 0, int(S.settings.get("uploads", "max_mb", default=800)) * 1024 * 1024
-    with dest.open("wb") as out:
-        while chunk := await file.read(1024 * 1024):
-            size += len(chunk)
-            if size > limit:
-                out.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(413, "That video is too big. The limit is set in config.yaml (uploads, max_mb).")
-            out.write(chunk)
-    import cv2
-    cap = cv2.VideoCapture(str(dest))
-    ok = cap.isOpened() and cap.read()[0]
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-    cap.release()
-    if not ok:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(400, "This file could not be opened as a video. Try an mp4 file.")
-    duration = frames / fps if fps else 0
+    limit = int(S.settings.get("uploads", "max_mb", default=800)) * 1024 * 1024
+    staged = await video_transfer.receive(UPLOAD_DIR, ext, chunks, limit, expected)
+    try:
+        duration = await to_thread.run_sync(video_transfer.duration, staged)
+        # Allocate after all awaits so overlapping uploads cannot claim the same id.
+        n = 1 + max([int(m.group(1)) for c in S.uploads if (m := re.fullmatch(r"up(\d+)", c))] + [0])
+        cam_id = f"up{n}"
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem)[:40] or "video"
+        dest = UPLOAD_DIR / f"{cam_id}_{safe}{ext}"
+        staged.replace(dest)
+    finally:
+        staged.unlink(missing_ok=True)
     cam = _register_upload(cam_id, Path(name).stem[:60], dest.name)
     _save_uploads()
     from .pipeline import CameraWorker
