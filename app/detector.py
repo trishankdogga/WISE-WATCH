@@ -85,6 +85,7 @@ class Detector:
         self.image_size = image_size
         self.device = device
         self._lock = threading.Lock()
+        self._scout = None
         # one warm-up run so the first real frame is not slow
         self.detect(np.zeros((image_size, image_size, 3), dtype=np.uint8))
 
@@ -149,6 +150,24 @@ class Detector:
     def detect(self, frame: np.ndarray):
         """Returns an Ultralytics Boxes object (on CPU, numpy) for one frame."""
         return self.detect_many([frame])[0]
+
+    def quiet_detector(self):
+        """Share one nano model across archives. Never override custom weights or class IDs."""
+        if self.weights.name not in (SIZES["medium"], SIZES["large"]) or self.weights.parent != MODEL_DIR:
+            return self
+        with self._lock:
+            if self._scout is None:
+                try:
+                    scout = Detector("small", confidence=self.confidence, image_size=640,
+                                     device=self.device, classes=self._classes,
+                                     class_confidence=self.class_confidence)
+                    if scout.names != self.names:
+                        raise ValueError("Different detector class maps")
+                    self._scout = scout
+                except Exception:
+                    log.warning("Quiet scan will use the main detector", exc_info=True)
+                    self._scout = self
+            return self._scout
 
     def detect_many(self, frames: list[np.ndarray]) -> list:
         """The same for a few frames of one video in one go, which is much quicker per frame on a CPU."""

@@ -415,6 +415,8 @@ def _max_upload() -> int:
 
 def _max_body(method: str, path: str) -> int:
     """The biggest request each address may get. Checked while it arrives, so a too big one never fills the disk."""
+    if path == "/api/videos/raw":
+        return _max_upload()
     if path == "/api/videos":
         return _max_upload() + 100_000      # a little more for the form around the file
     return R1_MAX_BYTES if path.startswith("/api/r1/index/") else MAX_BODY
@@ -1010,13 +1012,6 @@ KEEP_FREE = 1024 ** 3       # bytes of disk always left alone, so uploads can ne
 MAX_READING = 5             # uploaded videos read at the same moment
 
 
-def _is_video(head: bytes) -> bool:
-    """Looks at the file itself, not its name. The video library also opens playlists, and those can point it at
-    other files or addresses, so only real video files get that far: MP4 and MOV, AVI, MKV and WebM."""
-    return (head[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot")
-            or (head[:4] == b"RIFF" and head[8:11] == b"AVI") or head[:4] == b"\x1a\x45\xdf\xa3")
-
-
 def _need_space(size: int = 0):
     folder = S.settings.db_path.parent if S.settings is not None else ROOT
     folder.mkdir(parents=True, exist_ok=True)
@@ -1064,6 +1059,7 @@ def _upload_info(cam_id: str) -> dict:
     n = S.db.one("SELECT COUNT(*) n FROM events WHERE camera=?", (cam_id,))["n"]
     state = "done" if w is None or w.status == "finished" else ("error" if w.status == "error" else "reading")
     return {"id": cam_id, "name": S.camera_names.get(cam_id, cam_id), "events": n, "state": state,
+            "scan": getattr(w, "scan", None).stats() if getattr(w, "scan", None) else None,
             "owner": S.upload_owner.get(cam_id),
             "progress": 1.0 if state == "done" else (w.progress or 0.0), "error": w.error if w else None}
 
@@ -1071,18 +1067,38 @@ def _upload_info(cam_id: str) -> dict:
 _uploading: set[str] = set()
 
 
+@app.post("/api/videos/raw")
+async def upload_raw(request: Request):
+    from urllib.parse import unquote
+    if request.headers.get("content-type", "").lower() != "application/octet-stream":
+        raise HTTPException(415, "Expected a video file.")
+    length = request.headers.get("content-length")
+    if length is not None and not re.fullmatch(r"[0-9]{1,20}", length):
+        raise HTTPException(400, "Invalid upload length.")
+    name = unquote(request.headers.get("x-video-name", ""))
+    if not name or len(name) > 255 or "\x00" in name:
+        raise HTTPException(400, "Invalid video name.")
+    return await _add_video(request, None, name, int(length) if length else None)
+
+
 @app.post("/api/videos")
 async def upload_video(request: Request, file: UploadFile = File(...)):
-    """Add your own recording. WiseWatch reads it once, as fast as it can, and makes it searchable."""
+    """Keep the multipart API for existing clients."""
+    return await _add_video(request, file, file.filename or "video.mp4", getattr(file, "size", None))
+
+
+async def _add_video(request, file, filename, expected):
     if replay.on():
         raise HTTPException(400, replay.NO_AI)
     if not S.detector:
         raise HTTPException(400, "The model is not loaded, so videos cannot be read.")
-    name = Path(file.filename or "video.mp4").name
+    name = Path(filename).name
     ext = Path(name).suffix.lower()
     if ext not in VIDEO_TYPES:
         raise HTTPException(400, "Please choose a video file (mp4, avi, mov, mkv or webm).")
-    _need_space(getattr(file, "size", 0) or 0)
+    if expected is not None and expected > _max_upload():
+        raise HTTPException(413, "That video is too big.")
+    _need_space(expected or 0)
     if sum(1 for w in S.uploads.values() if w and w.status not in ("finished", "error", "stopped")) + len(_uploading) >= MAX_READING:
         raise HTTPException(429, "Other videos are still being read. Wait until one is done, then add this one.")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -1097,35 +1113,32 @@ async def upload_video(request: Request, file: UploadFile = File(...)):
 
 async def _receive_video(request: Request, file: UploadFile, cam_id: str, name: str, ext: str):
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem)[:40] or "video"
-    head = await file.read(16)
-    await file.seek(0)
-    if not _is_video(head):
-        raise HTTPException(400, "This file could not be opened as a video. Try an mp4 file.")
-    dest = UPLOAD_DIR / f"{cam_id}_{safe}{ext}"
-    size, limit = 0, _max_upload()
-    with dest.open("wb") as out:
+    from anyio import to_thread
+    from . import video_transfer
+
+    async def multipart_chunks():
         while chunk := await file.read(1024 * 1024):
-            size += len(chunk)
-            if size > limit:
-                out.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(413, "That video is too big. The limit is set in config.yaml (uploads, max_mb).")
-            out.write(chunk)
-    import cv2
-    cap = cv2.VideoCapture(str(dest))
-    ok = cap.isOpened() and cap.read()[0]
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-    cap.release()
-    if not ok:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(400, "This file could not be opened as a video. Try an mp4 file.")
-    duration = frames / fps if fps else 0
+            yield chunk
+
+    if file is None:
+        chunks = request.stream()
+        length = request.headers.get("content-length")
+        expected = int(length) if length else None
+    else:
+        chunks, expected = multipart_chunks(), getattr(file, "size", None)
+    staged = await video_transfer.receive(UPLOAD_DIR, ext, chunks, _max_upload(), expected, _need_space)
+    dest = UPLOAD_DIR / f"{cam_id}_{safe}{ext}"
+    try:
+        duration = await to_thread.run_sync(video_transfer.duration, staged)
+        staged.replace(dest)
+    finally:
+        staged.unlink(missing_ok=True)
     cam = _register_upload(cam_id, Path(name).stem[:60], dest.name, request.scope.get("ww_user"))
     _save_uploads()
     from .pipeline import CameraWorker
     w = CameraWorker(cam, S.settings, S.db, S.detector, emit, realtime=False, source_tag="upload",
                      start_time=time.time() - duration, loop=False, plates=S.plates, tagger=S.tagger, colours=S.colours,
+                     adaptive=request.query_params.get("scan") == "adaptive",
                      fps=float(S.settings.get("processing", "upload_fps", default=8)))
     S.uploads[cam_id] = w.start()
     return _upload_info(cam_id) | {"seconds": round(duration, 1)}

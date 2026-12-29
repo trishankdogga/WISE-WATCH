@@ -304,6 +304,7 @@
     "mp4, avi, mov, mkv or webm": "mp4, avi, mov, mkv లేదా webm",
     "html:videos.tip": "డెమో కోసం: స్నేహితుడు పరుగెత్తుతూ వెళ్లడం, లేదా బెంచ్ మీద బ్యాగ్ వదిలి వెళ్లడం చిత్రీకరించి ఇక్కడ జోడించండి. అసాధారణం పేజీ దాన్ని గుర్తిస్తుంది. పరుగు తనిఖీని వెంటనే చూడటానికి, samples ఫోల్డర్ నుండి <code>courtyard_3x_speed_running_test.mp4</code> జోడించండి: ఇది ఆవరణ క్లిప్‌ను మూడు రెట్లు వేగంగా ప్లే చేసినది.",
     "Sending to WiseWatch": "వైజ్‌వాచ్‌కు పంపుతోంది",
+    "Adaptive scan: check quiet scenes less often. Brief events may be missed.": "అడాప్టివ్ స్కాన్: కదలిక లేని దృశ్యాలను తక్కువసార్లు తనిఖీ చేస్తుంది. కొద్దిసేపు జరిగే ఘటనలు తప్పిపోవచ్చు.",
     "Sending {pct}%": "పంపుతోంది {pct}%",
     "The video could not be added.": "వీడియో జోడించడం సాధ్యం కాలేదు.",
     "Video added": "వీడియో జోడించబడింది",

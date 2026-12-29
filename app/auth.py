@@ -381,7 +381,7 @@ class LoginGate:
         "/api/people", "/api/follow-examples", "/api/videos", "/api/saved", "/api/paths", "/api/r1/index"})
     USER_GET_PREFIXES = ("/static/", "/api/events/", "/api/follow/", "/api/r1/samples/",
                          "/api/r1/index/", "/media/", "/snapshots/")
-    USER_POST_EXACT = frozenset({"/api/look-closer", "/api/watches", "/api/watches/preview", "/api/videos"})
+    USER_POST_EXACT = frozenset({"/api/look-closer", "/api/watches", "/api/watches/preview", "/api/videos", "/api/videos/raw"})
     USER_CHANGE_PREFIXES = {"PATCH": ("/api/watches/",), "DELETE": ("/api/watches/", "/api/videos/", "/api/saved/"),
                             "PUT": ("/api/r1/index/", "/api/saved/")}
     CAMERA_FILES = frozenset({"stream", "frame.jpg"})   # /api/cameras/<id>/stream and /frame.jpg

@@ -148,7 +148,8 @@ def test_look_closer_finds_the_tripod(client):
     assert bad.status_code == 400
 
 
-def test_upload_a_video(client, tmp_path):
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_upload_a_video(client, tmp_path, adaptive):
     import cv2
     src = cv2.VideoCapture(str(main.ROOT / "samples" / "courtyard.mp4"))
     fps = src.get(cv2.CAP_PROP_FPS) or 25
@@ -165,8 +166,14 @@ def test_upload_a_video(client, tmp_path):
     src.release()
     assert client.post("/api/videos", files={"file": ("notes.txt", b"hello", "text/plain")}).status_code == 400
     assert client.post("/api/videos", files={"file": ("broken.mp4", b"not a video", "video/mp4")}).status_code == 400
-    with clip.open("rb") as fh:
-        r = client.post("/api/videos", files={"file": ("my clip.mp4", fh, "video/mp4")})
+    if adaptive:
+        headers = {"Content-Type": "application/octet-stream", "X-Video-Name": "my%20clip.mp4"}
+        url = "/api/videos/raw?scan=adaptive"
+        assert client.post(url, headers=headers, content=b"broken").status_code == 400
+        r = client.post(url, headers=headers, content=clip.read_bytes())
+    else:
+        with clip.open("rb") as fh:
+            r = client.post("/api/videos", files={"file": ("my clip.mp4", fh, "video/mp4")})
     assert r.status_code == 200, r.text
     cam_id = r.json()["id"]
     for _ in range(240):
@@ -175,6 +182,10 @@ def test_upload_a_video(client, tmp_path):
             break
         time.sleep(0.5)
     assert info["state"] == "done", info
+    if adaptive:
+        assert info["scan"]["checked"] > 0 and info["name"] == "my clip"
+    else:
+        assert info["scan"] is None
     found = client.get("/api/search", params={"q": "people"}).json()
     assert any(e["camera"] == cam_id for e in found["results"]), "uploaded video is not searchable"
     assert client.delete(f"/api/videos/{cam_id}").status_code == 200

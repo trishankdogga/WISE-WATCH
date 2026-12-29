@@ -8,9 +8,13 @@ behind and loitering. You can type things like "red bike at the main gate" or
 "man with a dog", get a WhatsApp ping when something you care about shows up, and read
 a short report of each night.
 
-Everything runs on your computer. No account, no cloud, nothing is uploaded anywhere.
-(Only if you switch it on: [WiseWatch Cloud](cloud/README.md) shows the alerts of many sites on one page. Video and pictures
-still never leave the computer.)
+**Working with large recordings?** In **Your videos**, choose **Adaptive scan** to sample quiet
+scenes less often. Leave it off for short incidents or detailed review. See the
+[archive guide](docs/archive-processing.md) for folder imports, measurements and YOLO26 fine-tuning.
+
+When running locally, **Your videos** transfers recordings to the local WiseWatch server.
+If you use a remote server, that server receives the recordings. The Timeline view indexes
+video in the browser. Optional [WiseWatch Cloud](cloud/README.md) aggregates alerts from multiple sites.
 
 ---
 

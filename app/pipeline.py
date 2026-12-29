@@ -13,7 +13,8 @@ import os
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +25,7 @@ import cv2
 import numpy as np
 
 from . import disk
+from .archive_scan import ArchiveScan
 from .actions import LABELS as ACTION_LABELS, ActionChecker, thing
 from .colour import dominant_colour
 from .config import Camera, Settings
@@ -121,7 +123,8 @@ class CameraWorker:
     def __init__(self, camera: Camera, settings: Settings, db: Database, detector: Detector,
                  emit: Callable[[str, dict], None], realtime: bool = True, source_tag: str = "live",
                  start_time: float | None = None, loop: bool | None = None, fps: float | None = None,
-                 max_seconds: float | None = None, snap_prefix: str = "", plates=None, tagger=None, colours=None):
+                 max_seconds: float | None = None, snap_prefix: str = "", plates=None, tagger=None, colours=None,
+                 adaptive: bool = False):
         self.cam = camera
         self.s = settings
         self.db = db
@@ -129,6 +132,9 @@ class CameraWorker:
         self.emit = emit
         self.realtime = realtime
         self.source_tag = source_tag
+        self.scan = ArchiveScan() if adaptive and source_tag == "upload" and not realtime else None
+        self._tag_pool = None
+        self._pending_tags = deque()
         self.start_time = start_time
         self.loop = camera.loop if loop is None else loop
         want = fps or settings.get("processing", "fps", default=4)
@@ -188,11 +194,23 @@ class CameraWorker:
 
     # ------------------------------------------------------------------
     def run(self):
+        # Limit queued crops per video. Wait at completion so "done" includes tags.
+        if self.scan and self.tagger and getattr(self.tagger, "on_tags", None):
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload-tags") as pool:
+                self._tag_pool = pool
+                self._run_loop()
+            self._tag_pool = None
+        else:
+            self._run_loop()
+
+    def _run_loop(self):
         backoff = 2.0
         while not self._stop.is_set():
             try:
                 finished = self._run_once()
                 if finished and not self.loop:
+                    while self._pending_tags:
+                        self._pending_tags.popleft().result()
                     self.status = "finished"
                     break
                 backoff = 2.0
@@ -315,9 +333,17 @@ class CameraWorker:
     def _process_many(self, waiting: list[tuple]):
         if not waiting:
             return
+        quiet = False
+        if self.scan:
+            waiting, quiet = self.scan.select(waiting)
+            if not waiting:
+                return
         small = [self._shrink(f) for f, _, _ in waiting]
         t0 = time.perf_counter()
-        found = self.det.detect_many(small)
+        detector = self.det.quiet_detector() if quiet else self.det
+        found = detector.detect_many(small)
+        if self.scan:
+            self.scan.record(waiting, found, quiet)
         each_ms = (time.perf_counter() - t0) * 1000 / len(small)
         for (frame, ts, pos), s, boxes in zip(waiting, small, found):
             self.process(frame, ts, pos, (s, boxes))
@@ -525,12 +551,12 @@ class CameraWorker:
             fh, fw = frame.shape[:2]
             px, py = int((x2 - x1) * 0.15), int((y2 - y1) * 0.08)
             crop = frame[max(0, y1 - py):min(fh, y2 + py), max(0, x1 - px):min(fw, x2 + px)].copy()
-            if not self.realtime:  # building the sample data: tag right away
+            if not self.realtime and self._tag_pool is None:
                 tags = self.tagger.tags_for(crop, st["object"])
                 ev["tags"] = "," + ",".join(tags) + "," if tags else None
                 crop = None
         ev["id"] = self.db.add_event(ev)
-        if crop is not None:
+        if crop is not None and self._tag_pool is None:
             self.tagger.submit(ev["id"], crop, st["object"])
         if not st["snapshot"]:
             st["snapshot"] = rel
@@ -541,7 +567,17 @@ class CameraWorker:
         if action:
             ev["action_label"] = ACTION_LABELS.get(action, action)
         self.emit("event", ev)
+        if crop is not None and self._tag_pool is not None:
+            if len(self._pending_tags) >= 8:
+                self._pending_tags.popleft().result()
+            self._pending_tags.append(self._tag_pool.submit(self._tag_upload, ev["id"], crop, st["object"]))
         return ev["id"]
+
+    def _tag_upload(self, event_id, crop, obj):
+        if not self._stop.is_set():
+            tags = self.tagger.tags_for(crop, obj)
+            if not self._stop.is_set():
+                self.tagger.on_tags(event_id, tags)
 
     def _crowd_event(self, frame, people_boxes, people, ts, video_pos):
         """A camera-wide sighting: many people in the picture at once."""

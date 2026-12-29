@@ -303,6 +303,7 @@
     "mp4, avi, mov, mkv or webm": "mp4, avi, mov, mkv या webm",
     "html:videos.tip": "डेमो के लिए: किसी दोस्त के दौड़कर निकलने, या बेंच पर बैग छोड़कर चले जाने का वीडियो बनाकर यहाँ जोड़ें। असामान्य पेज उसे चिह्नित कर देगा। दौड़ की जाँच तुरंत देखने के लिए samples फ़ोल्डर से <code>courtyard_3x_speed_running_test.mp4</code> जोड़ें: यह आँगन की क्लिप है जो तीन गुना तेज़ चलाई गई है।",
     "Sending to WiseWatch": "वाइज़वॉच को भेजा जा रहा है",
+    "Adaptive scan: check quiet scenes less often. Brief events may be missed.": "अनुकूली स्कैन: शांत दृश्यों की जाँच कम बार करें। छोटी घटनाएँ छूट सकती हैं।",
     "Sending {pct}%": "भेजा जा रहा है {pct}%",
     "The video could not be added.": "वीडियो जोड़ा नहीं जा सका।",
     "Video added": "वीडियो जुड़ गया",
